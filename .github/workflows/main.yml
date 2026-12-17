@@ -1,0 +1,53 @@
+name: Ubuntu SSH Server (Tailscale)
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: 'Server kitni der chalna chahiye (max 350 min)'
+        required: true
+        default: '120'
+        type: string
+
+jobs:
+  ssh-server:
+    runs-on: ubuntu-latest
+    # GitHub-hosted runner ki max limit 360 minutes (6 hours) hoti hai
+    timeout-minutes: 355
+
+    steps:
+      - name: Checkout repository (optional)
+        uses: actions/checkout@v4
+
+      - name: Connect to Tailscale with SSH
+        uses: tailscale/github-action@v3
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          # Ephemeral/unique hostname taaki har run me clash na ho
+          hostname: gh-ubuntu-${{ github.run_id }}
+          # --ssh flag se bina password/key ke Tailscale SSH enable ho jata hai
+          args: --ssh
+
+      - name: Show Connection Info
+        run: |
+          echo "=========================================="
+          echo "Tailscale IP: $(tailscale ip -4)"
+          echo "Hostname: gh-ubuntu-${{ github.run_id }}"
+          echo "Connect command: ssh runner@$(tailscale ip -4)"
+          echo "Ya hostname se:  ssh runner@gh-ubuntu-${{ github.run_id }}"
+          echo "Server band karne ke liye SSH me run karein: touch /tmp/stop_server"
+          echo "=========================================="
+
+      - name: Keep Server Alive
+        run: |
+          MAX_SECONDS=$(( ${{ inputs.duration_minutes }} * 60 ))
+          ELAPSED=0
+          echo "Server running for ${{ inputs.duration_minutes }} minutes..."
+          while [ $ELAPSED -lt $MAX_SECONDS ]; do
+            if [ -f /tmp/stop_server ]; then
+              echo "Stop signal mila (/tmp/stop_server). Shutting down..."
+              break
+            fi
+            sleep 10
+            ELAPSED=$((ELAPSED + 10))
+          done

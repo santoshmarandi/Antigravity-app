@@ -8,11 +8,6 @@ on:
         required: true
         default: '120'
         type: string
-      rdp_password:
-        description: 'Optional SSH/RDP password (blank = use WIN_RDP_PASSWORD secret)'
-        required: false
-        default: ''
-        type: string
 
 jobs:
   ssh-server:
@@ -96,11 +91,10 @@ jobs:
         shell: pwsh
         env:
           SECRET_PW: ${{ secrets.WIN_RDP_PASSWORD }}
-          INPUT_PW: ${{ inputs.rdp_password }}
         run: |
-          $pw = if ($env:INPUT_PW) { $env:INPUT_PW } else { $env:SECRET_PW }
+          $pw = $env:SECRET_PW
           if (-not $pw) {
-            Write-Error "No password provided. Set WIN_RDP_PASSWORD secret or enter rdp_password when running."
+            Write-Error "WIN_RDP_PASSWORD secret is not set."
             exit 1
           }
           Write-Host "::add-mask::$pw"

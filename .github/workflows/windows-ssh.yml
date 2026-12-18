@@ -65,9 +65,12 @@ jobs:
           $files = rclone lsf gdrive: --config $rcloneConf
           if ($files -contains "win-state.tar.zst") {
             Write-Host "Google Drive se purana Windows backup download ho raha hai..."
-            rclone copyto gdrive:win-state.tar.zst "$env:TEMP\win-state.tar.zst" --config $rcloneConf --drive-chunk-size 64M
-            tar --zstd -xf "$env:TEMP\win-state.tar.zst" -C "$env:USERPROFILE"
-            Remove-Item -Force "$env:TEMP\win-state.tar.zst" -ErrorAction SilentlyContinue
+            $archive = "$env:TEMP\win-state.tar.zst"
+            $tarFile = "$env:TEMP\win-state.tar"
+            rclone copyto gdrive:win-state.tar.zst $archive --config $rcloneConf --drive-chunk-size 64M
+            zstd -d -f $archive -o $tarFile
+            tar -xf $tarFile -C "$env:USERPROFILE"
+            Remove-Item -Force $archive, $tarFile -ErrorAction SilentlyContinue
 
             # Re-ensure rclone.conf stays synced with secret
             $conf = @'
@@ -111,12 +114,11 @@ jobs:
             icacls $adminAuth /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F" | Out-Null
           }
 
-      - name: Connect to Tailscale with SSH
+      - name: Connect to Tailscale
         uses: tailscale/github-action@v3
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
           hostname: gh-win-${{ github.run_id }}
-          args: --ssh
 
       - name: Show Connection Info
         shell: pwsh
@@ -125,7 +127,7 @@ jobs:
           Write-Host "=========================================="
           Write-Host "Tailscale IP: $ip"
           Write-Host "Hostname: gh-win-${{ github.run_id }}"
-          Write-Host "SSH: ssh runneradmin@$ip"
+          Write-Host "SSH: ssh runneradmin@$ip  (Password: ${{ inputs.rdp_password }})"
           Write-Host "RDP: $ip:3389 (User: runneradmin)"
           Write-Host "Saved dirs: workspace, Downloads, Documents, Desktop, .gradle, .android, .ssh, .config"
           Write-Host "Server band karke save karne ke liye run karein: New-Item C:\stop_server -Force"
@@ -159,13 +161,28 @@ jobs:
           # Save installed chocolatey package names
           choco list --limit-output | ForEach-Object { ($_ -split '\|')[0] } | Set-Content "$env:USERPROFILE\.saved-choco-packages.txt"
 
+          $candidates = @(
+            "workspace", "Downloads", "Documents", "Desktop",
+            ".gradle", ".android", ".ssh", ".config",
+            ".gitconfig", ".saved-choco-packages.txt"
+          )
+          $existing = @()
+          foreach ($item in $candidates) {
+            if (Test-Path (Join-Path $env:USERPROFILE $item)) {
+              $existing += $item
+            }
+          }
+          if ($existing.Count -eq 0) {
+            Write-Host "Save karne ke liye koi directory nahi mili."
+            exit 0
+          }
+
           Write-Host "Windows user data, downloads, caches, aur packages pack ho rahe hain..."
+          $tarFile = "$env:TEMP\win-state.tar"
           $archive = "$env:TEMP\win-state.tar.zst"
-          tar --zstd -cf $archive -C "$env:USERPROFILE" `
-            --ignore-failed-read `
-            --exclude=".gradle/daemon" `
-            --exclude=".config/rclone/rclone.conf" `
-            workspace Downloads Documents Desktop .gradle .android .ssh .config .gitconfig .saved-choco-packages.txt
+          tar -cf $tarFile -C "$env:USERPROFILE" --exclude=".gradle/daemon" --exclude=".config/rclone/rclone.conf" @existing
+          zstd -T0 -3 -f $tarFile -o $archive
+          Remove-Item -Force $tarFile -ErrorAction SilentlyContinue
 
           Write-Host "Google Drive par upload ho raha hai..."
           rclone copyto $archive gdrive:win-state.tar.zst.new --config $rcloneConf --drive-chunk-size 64M

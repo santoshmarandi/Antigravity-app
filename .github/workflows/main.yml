@@ -45,7 +45,6 @@ jobs:
             rclone copyto gdrive:state.tar.zst /tmp/state.tar.zst --drive-chunk-size 64M
             tar --zstd -xf /tmp/state.tar.zst -C ~ --keep-newer-files || tar --zstd -xf /tmp/state.tar.zst -C ~
             rm -f /tmp/state.tar.zst
-            # Re-ensure rclone.conf stays up to date with secret
             cat << 'EOF' > ~/.config/rclone/rclone.conf
           ${{ secrets.RCLONE_CONF }}
           EOF
@@ -77,25 +76,17 @@ jobs:
           hostname: gh-ubuntu-${{ github.run_id }}
           args: --ssh
 
-      - name: Show Connection Info
+      - name: Server Ready
         run: |
-          echo "=========================================="
-          echo "Tailscale IP: $(tailscale ip -4)"
-          echo "Hostname: gh-ubuntu-${{ github.run_id }}"
-          echo "Connect command: ssh runner@$(tailscale ip -4)"
-          echo "Ya hostname se:  ssh runner@gh-ubuntu-${{ github.run_id }}"
-          echo "Saved dirs: ~/workspace ~/Downloads ~/Documents ~/Desktop ~/OpenMinis ~/go ~/.gradle ~/.cache ~/.local ~/.config"
-          echo "Server band karke save karne ke liye SSH me run karein: touch /tmp/stop_server"
-          echo "=========================================="
+          echo "Ubuntu SSH & RDP server running silently. Check Tailscale app/console for IP."
 
       - name: Keep Server Alive
         run: |
           MAX_SECONDS=$(( ${{ inputs.duration_minutes }} * 60 ))
           ELAPSED=0
-          echo "Server running for ${{ inputs.duration_minutes }} minutes..."
           while [ $ELAPSED -lt $MAX_SECONDS ]; do
             if [ -f /tmp/stop_server ]; then
-              echo "Stop signal mila (/tmp/stop_server). Shutting down & saving..."
+              echo "Stop signal mila. Shutting down & saving..."
               break
             fi
             sleep 10

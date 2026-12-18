@@ -1,0 +1,174 @@
+name: Windows SSH Server (Tailscale)
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: 'Server kitni der chalna chahiye (max 345 min)'
+        required: true
+        default: '120'
+        type: string
+      rdp_password:
+        description: 'Windows SSH / RDP login password (runneradmin)'
+        required: true
+        default: 'MinisWin@123'
+        type: string
+
+jobs:
+  ssh-server:
+    runs-on: windows-latest
+    timeout-minutes: 355
+
+    steps:
+      - name: Checkout repository (optional)
+        uses: actions/checkout@v4
+
+      - name: Install rclone and zstd
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rclone -ErrorAction SilentlyContinue)) {
+            choco install rclone -y --no-progress
+          }
+          if (-not (Get-Command zstd -ErrorAction SilentlyContinue)) {
+            choco install zstd -y --no-progress
+          }
+
+      - name: Setup rclone config
+        shell: pwsh
+        run: |
+          $rcloneDir = "$env:USERPROFILE\.config\rclone"
+          New-Item -ItemType Directory -Force -Path $rcloneDir | Out-Null
+          $conf = @'
+          ${{ secrets.RCLONE_CONF }}
+          '@
+          Set-Content -Path "$rcloneDir\rclone.conf" -Value $conf -Encoding UTF8
+
+      - name: Restore files, caches, and packages from Google Drive
+        shell: pwsh
+        run: |
+          $dirs = @(
+            "$env:USERPROFILE\workspace",
+            "$env:USERPROFILE\Downloads",
+            "$env:USERPROFILE\Documents",
+            "$env:USERPROFILE\Desktop",
+            "$env:USERPROFILE\.gradle",
+            "$env:USERPROFILE\.android"
+          )
+          foreach ($d in $dirs) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+
+          $rcloneConf = "$env:USERPROFILE\.config\rclone\rclone.conf"
+          if (-not (Test-Path $rcloneConf) -or (Get-Item $rcloneConf).Length -eq 0) {
+            Write-Host "RCLONE_CONF secret khali hai. Restore skip kiya ja raha hai."
+            exit 0
+          }
+
+          $files = rclone lsf gdrive: --config $rcloneConf
+          if ($files -contains "win-state.tar.zst") {
+            Write-Host "Google Drive se purana Windows backup download ho raha hai..."
+            rclone copyto gdrive:win-state.tar.zst "$env:TEMP\win-state.tar.zst" --config $rcloneConf --drive-chunk-size 64M
+            tar --zstd -xf "$env:TEMP\win-state.tar.zst" -C "$env:USERPROFILE"
+            Remove-Item -Force "$env:TEMP\win-state.tar.zst" -ErrorAction SilentlyContinue
+
+            # Re-ensure rclone.conf stays synced with secret
+            $conf = @'
+          ${{ secrets.RCLONE_CONF }}
+          '@
+            Set-Content -Path $rcloneConf -Value $conf -Encoding UTF8
+
+            $pkgFile = "$env:USERPROFILE\.saved-choco-packages.txt"
+            if (Test-Path $pkgFile) {
+              $pkgs = Get-Content $pkgFile | Where-Object { $_ -and $_ -notmatch '^(chocolatey|rclone|zstd)$' }
+              if ($pkgs.Count -gt 0) {
+                Write-Host "Saved packages restore ho rahe hain: $($pkgs -join ', ')"
+                choco install $pkgs -y --no-progress
+              }
+            }
+            Write-Host "Purani Windows files aur packages restore ho gaye!"
+          } else {
+            Write-Host "Koi purana Windows backup nahi mila. Fresh start ho raha hai."
+          }
+
+      - name: Enable Windows OpenSSH & RDP
+        shell: pwsh
+        run: |
+          $pw = '${{ inputs.rdp_password }}'
+          net user runneradmin "$pw"
+
+          # Enable OpenSSH Server
+          Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 -ErrorAction SilentlyContinue | Out-Null
+          Set-Service -Name sshd -StartupType Automatic
+          Start-Service sshd
+
+          # Enable RDP
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop" -ErrorAction SilentlyContinue
+
+          # Add authorized_keys if present in user .ssh
+          $authKeys = "$env:USERPROFILE\.ssh\authorized_keys"
+          if (Test-Path $authKeys) {
+            $adminAuth = "$env:ProgramData\ssh\administrators_authorized_keys"
+            Copy-Item $authKeys $adminAuth -Force
+            icacls $adminAuth /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F" | Out-Null
+          }
+
+      - name: Connect to Tailscale with SSH
+        uses: tailscale/github-action@v3
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          hostname: gh-win-${{ github.run_id }}
+          args: --ssh
+
+      - name: Show Connection Info
+        shell: pwsh
+        run: |
+          $ip = tailscale ip -4
+          Write-Host "=========================================="
+          Write-Host "Tailscale IP: $ip"
+          Write-Host "Hostname: gh-win-${{ github.run_id }}"
+          Write-Host "SSH: ssh runneradmin@$ip"
+          Write-Host "RDP: $ip:3389 (User: runneradmin)"
+          Write-Host "Saved dirs: workspace, Downloads, Documents, Desktop, .gradle, .android, .ssh, .config"
+          Write-Host "Server band karke save karne ke liye run karein: New-Item C:\stop_server -Force"
+          Write-Host "=========================================="
+
+      - name: Keep Server Alive
+        shell: pwsh
+        run: |
+          $maxSeconds = [int]'${{ inputs.duration_minutes }}' * 60
+          $elapsed = 0
+          Write-Host "Windows server running for ${{ inputs.duration_minutes }} minutes..."
+          while ($elapsed -lt $maxSeconds) {
+            if (Test-Path "C:\stop_server") {
+              Write-Host "Stop signal mila (C:\stop_server). Shutting down & saving..."
+              break
+            }
+            Start-Sleep -Seconds 10
+            $elapsed += 10
+          }
+
+      - name: Save files, caches, and packages back to Google Drive
+        if: always()
+        shell: pwsh
+        run: |
+          $rcloneConf = "$env:USERPROFILE\.config\rclone\rclone.conf"
+          if (-not (Test-Path $rcloneConf) -or (Get-Item $rcloneConf).Length -eq 0) {
+            Write-Host "RCLONE_CONF secret khali hai. Save skip kiya ja raha hai."
+            exit 0
+          }
+
+          # Save installed chocolatey package names
+          choco list --limit-output | ForEach-Object { ($_ -split '\|')[0] } | Set-Content "$env:USERPROFILE\.saved-choco-packages.txt"
+
+          Write-Host "Windows user data, downloads, caches, aur packages pack ho rahe hain..."
+          $archive = "$env:TEMP\win-state.tar.zst"
+          tar --zstd -cf $archive -C "$env:USERPROFILE" `
+            --ignore-failed-read `
+            --exclude=".gradle/daemon" `
+            --exclude=".config/rclone/rclone.conf" `
+            workspace Downloads Documents Desktop .gradle .android .ssh .config .gitconfig .saved-choco-packages.txt
+
+          Write-Host "Google Drive par upload ho raha hai..."
+          rclone copyto $archive gdrive:win-state.tar.zst.new --config $rcloneConf --drive-chunk-size 64M
+          rclone moveto gdrive:win-state.tar.zst.new gdrive:win-state.tar.zst --config $rcloneConf
+          Remove-Item -Force $archive -ErrorAction SilentlyContinue
+          Write-Host "Sab kuch Google Drive par safely save ho gaya!"

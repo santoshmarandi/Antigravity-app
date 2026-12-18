@@ -9,9 +9,9 @@ on:
         default: '120'
         type: string
       rdp_password:
-        description: 'Windows SSH / RDP login password (runneradmin)'
-        required: true
-        default: 'MinisWin@123'
+        description: 'Optional SSH/RDP password (blank = use WIN_RDP_PASSWORD secret)'
+        required: false
+        default: ''
         type: string
 
 jobs:
@@ -94,8 +94,15 @@ jobs:
 
       - name: Enable Windows OpenSSH & RDP
         shell: pwsh
+        env:
+          SECRET_PW: ${{ secrets.WIN_RDP_PASSWORD }}
+          INPUT_PW: ${{ inputs.rdp_password }}
         run: |
-          $pw = '${{ inputs.rdp_password }}'
+          $pw = if ($env:INPUT_PW) { $env:INPUT_PW } else { $env:SECRET_PW }
+          if (-not $pw) {
+            Write-Error "No password provided. Set WIN_RDP_PASSWORD secret or enter rdp_password when running."
+            exit 1
+          }
           Write-Host "::add-mask::$pw"
           net user runneradmin "$pw" | Out-Null
 

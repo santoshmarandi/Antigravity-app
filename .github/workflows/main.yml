@@ -20,7 +20,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install rclone and zstd
-        run: sudo apt-get update && sudo apt-get install -y rclone zstd
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rclone zstd
+          apt-mark showmanual | sort > ~/.base-apt-packages.txt
 
       - name: Setup rclone config
         run: |
@@ -29,9 +32,9 @@ jobs:
           ${{ secrets.RCLONE_CONF }}
           EOF
 
-      - name: Restore files from Google Drive
+      - name: Restore files, caches, and packages from Google Drive
         run: |
-          mkdir -p ~/workspace ~/.gradle ~/.android
+          mkdir -p ~/workspace ~/Downloads ~/Documents ~/Desktop ~/.gradle ~/.android ~/.cache ~/.local
           touch ~/.bash_history
           if [ ! -s ~/.config/rclone/rclone.conf ]; then
             echo "RCLONE_CONF secret khali hai. Restore skip kiya ja raha hai."
@@ -40,9 +43,18 @@ jobs:
           if rclone lsf gdrive: | grep -q "state.tar.zst"; then
             echo "Google Drive se purana backup download ho raha hai..."
             rclone copyto gdrive:state.tar.zst /tmp/state.tar.zst --drive-chunk-size 64M
-            tar --zstd -xf /tmp/state.tar.zst -C ~
+            tar --zstd -xf /tmp/state.tar.zst -C ~ --keep-newer-files || tar --zstd -xf /tmp/state.tar.zst -C ~
             rm -f /tmp/state.tar.zst
-            echo "Purani files restore ho gayi!"
+            # Re-ensure rclone.conf stays up to date with secret
+            cat << 'EOF' > ~/.config/rclone/rclone.conf
+          ${{ secrets.RCLONE_CONF }}
+          EOF
+            if [ -s ~/.saved-apt-packages.txt ]; then
+              echo "Saved apt packages restore ho rahe hain..."
+              sudo apt-get update
+              xargs -a ~/.saved-apt-packages.txt sudo apt-get install -y --no-install-recommends || true
+            fi
+            echo "Purani files, caches, aur packages restore ho gaye!"
           else
             echo "Koi purana backup nahi mila. Fresh start ho raha hai."
           fi
@@ -51,9 +63,7 @@ jobs:
         uses: tailscale/github-action@v3
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-          # Ephemeral/unique hostname taaki har run me clash na ho
           hostname: gh-ubuntu-${{ github.run_id }}
-          # --ssh flag se bina password/key ke Tailscale SSH enable ho jata hai
           args: --ssh
 
       - name: Show Connection Info
@@ -63,7 +73,7 @@ jobs:
           echo "Hostname: gh-ubuntu-${{ github.run_id }}"
           echo "Connect command: ssh runner@$(tailscale ip -4)"
           echo "Ya hostname se:  ssh runner@gh-ubuntu-${{ github.run_id }}"
-          echo "Apna kaam ~/workspace folder me rakhein (wahi save hoga)."
+          echo "Saved dirs: ~/workspace ~/Downloads ~/Documents ~/Desktop ~/OpenMinis ~/go ~/.gradle ~/.cache ~/.local ~/.config"
           echo "Server band karke save karne ke liye SSH me run karein: touch /tmp/stop_server"
           echo "=========================================="
 
@@ -81,21 +91,28 @@ jobs:
             ELAPSED=$((ELAPSED + 10))
           done
 
-      - name: Save files back to Google Drive
+      - name: Save files, caches, and packages back to Google Drive
         if: always()
         run: |
           if [ ! -s ~/.config/rclone/rclone.conf ]; then
             echo "RCLONE_CONF secret khali hai. Save skip kiya ja raha hai."
             exit 0
           fi
-          echo "Workspace aur caches pack ho rahe hain..."
+          if [ -f ~/.base-apt-packages.txt ]; then
+            comm -23 <(apt-mark showmanual | sort) ~/.base-apt-packages.txt > ~/.saved-apt-packages.txt || true
+          fi
+          echo "User data, downloads, caches, aur packages pack ho rahe hain..."
           tar --zstd -cf /tmp/state.tar.zst -C ~ \
             --ignore-failed-read \
             --exclude='.gradle/daemon' \
-            workspace .gradle .android .bash_history .gitconfig
+            --exclude='.cache/thumbnails' \
+            --exclude='.config/rclone/rclone.conf' \
+            workspace Downloads Documents Desktop OpenMinis go \
+            .gradle .android .cache .local .config .npm .cargo .rustup \
+            .ssh .bash_history .gitconfig .saved-apt-packages.txt
 
           echo "Google Drive par upload ho raha hai..."
           rclone copyto /tmp/state.tar.zst gdrive:state.tar.zst.new --drive-chunk-size 64M
           rclone moveto gdrive:state.tar.zst.new gdrive:state.tar.zst
           rm -f /tmp/state.tar.zst
-          echo "Saari files Google Drive par safely save ho gayi!"
+          echo "Sab kuch Google Drive par safely save ho gaya!"

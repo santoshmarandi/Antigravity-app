@@ -43,7 +43,7 @@ jobs:
           '@
           Set-Content -Path "$rcloneDir\rclone.conf" -Value $conf -Encoding UTF8
 
-      - name: Restore files, caches, and packages from Google Drive
+      - name: Restore files, apps, caches, and packages from Google Drive
         shell: pwsh
         run: |
           $dirs = @(
@@ -51,6 +51,7 @@ jobs:
             "$env:USERPROFILE\Downloads",
             "$env:USERPROFILE\Documents",
             "$env:USERPROFILE\Desktop",
+            "$env:USERPROFILE\AppData\Local\Programs",
             "$env:USERPROFILE\.gradle",
             "$env:USERPROFILE\.android"
           )
@@ -86,7 +87,7 @@ jobs:
                 choco install $pkgs -y --no-progress | Out-Null
               }
             }
-            Write-Host "Purani Windows files aur packages restore ho gaye!"
+            Write-Host "Purani Windows files, user apps, aur packages restore ho gaye!"
           } else {
             Write-Host "Koi purana Windows backup nahi mila. Fresh start ho raha hai."
           }
@@ -140,7 +141,7 @@ jobs:
             $elapsed += 10
           }
 
-      - name: Save files, caches, and packages back to Google Drive
+      - name: Save files, apps, caches, and packages back to Google Drive
         if: always()
         shell: pwsh
         run: |
@@ -154,7 +155,9 @@ jobs:
 
           $candidates = @(
             "workspace", "Downloads", "Documents", "Desktop",
+            "AppData\Local\Programs", "AppData\Roaming",
             ".gradle", ".android", ".ssh", ".config",
+            ".vscode", ".antigravity", ".gemini",
             ".gitconfig", ".saved-choco-packages.txt"
           )
           $existing = @()
@@ -168,10 +171,18 @@ jobs:
             exit 0
           }
 
-          Write-Host "Windows state pack ho raha hai..."
+          Write-Host "Windows user data, apps, downloads, caches, aur packages pack ho rahe hain..."
           $tarFile = "$env:TEMP\win-state.tar"
           $archive = "$env:TEMP\win-state.tar.zst"
-          tar -cf $archive.Replace('.zst','') -C "$env:USERPROFILE" --exclude=".gradle/daemon" --exclude=".config/rclone/rclone.conf" @existing
+          tar -cf $tarFile -C "$env:USERPROFILE" `
+            --exclude=".gradle/daemon" `
+            --exclude=".config/rclone/rclone.conf" `
+            --exclude="AppData/Roaming/*/Cache" `
+            --exclude="AppData/Roaming/*/CachedData" `
+            --exclude="AppData/Roaming/*/Code Cache" `
+            --exclude="AppData/Roaming/*/GPUCache" `
+            --exclude="AppData/Roaming/Microsoft/Protect" `
+            @existing
           zstd -T0 -3 -f $tarFile -o $archive
           Remove-Item -Force $tarFile -ErrorAction SilentlyContinue
 

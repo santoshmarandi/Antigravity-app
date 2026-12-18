@@ -32,7 +32,7 @@ jobs:
           ${{ secrets.RCLONE_CONF }}
           EOF
 
-      - name: Restore files, caches, and packages from Google Drive
+      - name: Restore files, caches, packages, and RDP/password from Google Drive
         run: |
           mkdir -p ~/workspace ~/Downloads ~/Documents ~/Desktop ~/.gradle ~/.android ~/.cache ~/.local
           touch ~/.bash_history
@@ -50,11 +50,22 @@ jobs:
           ${{ secrets.RCLONE_CONF }}
           EOF
             if [ -s ~/.saved-apt-packages.txt ]; then
-              echo "Saved apt packages restore ho rahe hain..."
+              echo "Saved apt packages (xfce4, xrdp, etc.) restore ho rahe hain..."
               sudo apt-get update
               xargs -a ~/.saved-apt-packages.txt sudo apt-get install -y --no-install-recommends || true
             fi
-            echo "Purani files, caches, aur packages restore ho gaye!"
+            if [ -s ~/.saved-runner-pwhash ]; then
+              PW_HASH=$(cat ~/.saved-runner-pwhash)
+              if [ -n "$PW_HASH" ] && [ "$PW_HASH" != "!" ] && [ "$PW_HASH" != "*" ]; then
+                echo "runner:${PW_HASH}" | sudo chpasswd -e || true
+                echo "Runner login/RDP password restore ho gaya!"
+              fi
+            fi
+            if command -v xrdp >/dev/null 2>&1; then
+              sudo systemctl enable --now xrdp || sudo service xrdp restart || true
+              echo "xrdp service started!"
+            fi
+            echo "Purani files, caches, packages, aur RDP restore ho gaye!"
           else
             echo "Koi purana backup nahi mila. Fresh start ho raha hai."
           fi
@@ -91,7 +102,7 @@ jobs:
             ELAPSED=$((ELAPSED + 10))
           done
 
-      - name: Save files, caches, and packages back to Google Drive
+      - name: Save files, caches, packages, and RDP/password back to Google Drive
         if: always()
         run: |
           if [ ! -s ~/.config/rclone/rclone.conf ]; then
@@ -101,7 +112,10 @@ jobs:
           if [ -f ~/.base-apt-packages.txt ]; then
             comm -23 <(apt-mark showmanual | sort) ~/.base-apt-packages.txt > ~/.saved-apt-packages.txt || true
           fi
-          echo "User data, downloads, caches, aur packages pack ho rahe hain..."
+          sudo awk -F: '$1=="runner"{print $2}' /etc/shadow > ~/.saved-runner-pwhash || true
+          chmod 600 ~/.saved-runner-pwhash || true
+
+          echo "User data, downloads, caches, RDP config, aur packages pack ho rahe hain..."
           tar --zstd -cf /tmp/state.tar.zst -C ~ \
             --ignore-failed-read \
             --exclude='.gradle/daemon' \
@@ -109,7 +123,8 @@ jobs:
             --exclude='.config/rclone/rclone.conf' \
             workspace Downloads Documents Desktop OpenMinis go \
             .gradle .android .cache .local .config .npm .cargo .rustup \
-            .ssh .bash_history .gitconfig .saved-apt-packages.txt
+            .ssh .bash_history .gitconfig .xsession .xsessionrc \
+            .saved-apt-packages.txt .saved-runner-pwhash
 
           echo "Google Drive par upload ho raha hai..."
           rclone copyto /tmp/state.tar.zst gdrive:state.tar.zst.new --drive-chunk-size 64M
